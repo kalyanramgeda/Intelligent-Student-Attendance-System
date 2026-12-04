@@ -136,7 +136,7 @@ This project is developed by a team of six members from different specialization
 
 All team members collaborate on integration, testing and documentation.
 
-## Limitations and Future Enhancements
+## Limitations and Future Enhancements.
 
 - Implement liveness detection to help prevent photo-based spoofing.
 - Develop separate administrator and student login dashboards.
