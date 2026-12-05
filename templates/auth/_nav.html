@@ -1,0 +1,18 @@
+{# Account bar shown on every page for signed-in users. Links appear only if the role allows them. #}
+{% if current_user %}
+<nav class="auth-nav" aria-label="Account">
+    <div class="auth-nav__links">
+        <a href="{{ url_for('home') }}">{{ 'My attendance' if current_user.role == 'student' else 'Dashboard' }}</a>
+        {% if has_permission('users.manage') %}<a href="{{ url_for('auth_admin.users') }}">Users</a>{% endif %}
+        {% if has_permission('audit.view') %}<a href="{{ url_for('auth_admin.audit_log') }}">Audit log</a>{% endif %}
+        <a href="{{ url_for('auth.change_password') }}">Change password</a>
+    </div>
+    <div class="auth-nav__user">
+        <span>Signed in as <strong>{{ current_user.username }}</strong> · {{ current_user.role_label }}</span>
+        <form method="post" action="{{ url_for('auth.logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit">Sign out</button>
+        </form>
+    </div>
+</nav>
+{% endif %}

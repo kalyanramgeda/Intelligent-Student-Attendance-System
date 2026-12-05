@@ -1,1 +1,21 @@
-python -m pip freeze > requirements.txt
+# Python packages needed to run the Intelligent Student Attendance System.
+# Install them inside the project's virtual environment (see README.md):
+#     python -m pip install -r requirements.txt
+
+# Web framework. It also installs Werkzeug and Click, which the code uses as well.
+Flask>=3.0,<4
+
+# Face recognition with the Facenet512 model. Pinned to one version because the face
+# embeddings saved in the database must keep matching new ones: before changing it,
+# check that students who are already registered are still recognised.
+# Since version 0.0.102 deepface runs on ONNX Runtime and no longer installs TensorFlow.
+deepface==0.0.105
+
+# OpenCV, imported as cv2: the same OpenCV package that deepface depends on.
+# Do not also install opencv-python. Two OpenCV packages in one environment break cv2.
+opencv-contrib-python-headless
+
+numpy
+
+# Excel export of attendance records.
+openpyxl

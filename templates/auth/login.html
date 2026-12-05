@@ -1,0 +1,28 @@
+{% extends "auth/base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block container_class %}narrow{% endblock %}
+{% block content %}
+<section class="card">
+    <h2>Sign in</h2>
+    <p class="muted">Use the account your administrator created for you.</p>
+
+    {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+
+    <form method="post" action="{{ url_for('auth.login') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+
+        <label for="username">Username</label>
+        <input id="username" name="username" value="{{ username or '' }}" maxlength="32"
+               autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" maxlength="128"
+               autocomplete="current-password" required>
+
+        <button type="submit" class="btn-block">Sign in</button>
+    </form>
+
+    <p class="muted small">Forgotten your password? Ask an administrator to reset it.</p>
+</section>
+{% endblock %}

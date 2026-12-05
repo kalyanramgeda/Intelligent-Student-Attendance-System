@@ -1,0 +1,32 @@
+{% extends "auth/base.html" %}
+{% block title %}My attendance{% endblock %}
+{% block content %}
+<section class="card">
+    <h2>My attendance</h2>
+    {% if student %}
+    <p><strong>{{ student.name }}</strong> · Student ID {{ student.student_id }}</p>
+    <p class="stat"><span class="stat-number">{{ present }}</span> {{ 'day' if present == 1 else 'days' }} marked present</p>
+
+    <div class="table-wrap">
+        <table>
+            <thead>
+            <tr><th>Date</th><th>Time</th><th>Status</th></tr>
+            </thead>
+            <tbody>
+            {% for record in records %}
+            <tr>
+                <td>{{ record.attendance_date }}</td>
+                <td>{{ record.attendance_time }}</td>
+                <td class="present">{{ record.status }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="3">No attendance recorded yet.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>Your account is not linked to a registered student. Please contact an administrator.</p>
+    {% endif %}
+</section>
+{% endblock %}
