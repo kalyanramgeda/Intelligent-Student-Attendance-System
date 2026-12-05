@@ -19,3 +19,6 @@ numpy
 
 # Excel export of attendance records.
 openpyxl
+
+# Encryption of the stored face data and of database backups (data_protection/).
+cryptography>=42

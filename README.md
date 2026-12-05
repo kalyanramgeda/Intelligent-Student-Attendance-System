@@ -18,6 +18,7 @@ This project uses face recognition to identify registered students and automatic
 - **Excel Export:** Download attendance records as an Excel spreadsheet.
 - **Unknown Face Rejection:** Reject faces that do not match registered students.
 - **Secure Sign-in and Role-Based Access:** Administrator, teacher, attendance-kiosk and student accounts, each limited to what its role needs, with an audit log of security events.
+- **Data Protection:** Face data is stored encrypted, photos are never kept, consent is recorded at registration, deleting a student removes all their data, and backups are encrypted.
 
 ## Technologies Used
 
@@ -37,7 +38,7 @@ This project uses face recognition to identify registered students and automatic
 ## System Workflow
 
 1. The administrator registers a student by entering their ID, name and photograph.
-2. The system extracts facial features and stores the face embedding in the database.
+2. The system extracts facial features and stores the face embedding, encrypted, in the database. The photo itself is not kept.
 3. The student stands in front of the webcam.
 4. The system captures the face and extracts its facial features.
 5. The extracted features are compared with registered student embeddings.
@@ -54,22 +55,24 @@ Intelligent_Student_Attendance/
 ├── README.md
 │
 ├── auth/                  # sign-in, sessions, roles and permissions
+├── data_protection/       # encrypted face data, checks on uploads, backups
 ├── templates/             # sign-in, account, admin and student pages
 ├── static/css/auth.css
-├── tests/                 # automated authentication and access-control tests
+├── tests/                 # automated tests
 ├── docs/
-│   └── authentication-and-access-control.md
+│   ├── authentication-and-access-control.md
+│   └── data-protection.md
 │
 ├── database/
 │   └── attendance.db
 │
-├── uploads/
-│   └── student_photos/
+├── instance/              # generated secret key and data encryption key
+├── backups/               # encrypted database backups
 │
 └── venv/
 ```
 
-*Note: The database, uploaded photographs, virtual environment and `instance/` folder (which holds the generated secret key) are generated or maintained locally and must not be committed to GitHub.*
+*Note: The database, backups, virtual environment and `instance/` folder are generated or maintained locally and must not be committed to GitHub. `instance/` holds the generated secret key and the data encryption key.*
 
 ## Installation and Setup
 
@@ -123,6 +126,8 @@ If an administrator password is ever lost, `flask --app app reset-password your-
 python app.py
 ```
 
+On first start the app creates `instance/data_key`, the key that encrypts the stored face data. Keep a copy somewhere safe: without it, students have to be registered again. See [Data Protection](#data-protection).
+
 ### 8. Open in Your Browser
 
 ```text
@@ -138,9 +143,9 @@ The project uses SQLite to maintain two main tables:
 **Students**
 - Student ID
 - Student Name
-- Face Embedding
-- Photograph Path
+- Face Embedding (encrypted; the photo itself is not stored)
 - Registration Date
+- Consent Date (when the student agreed to face recognition)
 
 **Attendance**
 - Attendance ID
@@ -169,7 +174,28 @@ Every page requires signing in, and each account has one role:
 
 Passwords are stored as salted scrypt hashes, sessions expire after 30 minutes of inactivity, repeated wrong passwords lock the account temporarily, and all forms are protected against cross-site request forgery. See [docs/authentication-and-access-control.md](docs/authentication-and-access-control.md) for the design, configuration and how to protect new routes.
 
-For deployment, set a `SECRET_KEY` environment variable, serve the site over HTTPS and set `SESSION_COOKIE_SECURE=1`. For development auto-reload, set `FLASK_DEBUG=1` on your own machine only.
+For deployment, set the `SECRET_KEY` and `DATA_ENCRYPTION_KEY` environment variables, serve the site over HTTPS and set `SESSION_COOKIE_SECURE=1`. For development auto-reload, set `FLASK_DEBUG=1` on your own machine only.
+
+## Data Protection
+
+- **Encrypted face data:** face data is stored encrypted, with a key kept outside the database (`instance/data_key`, or the `DATA_ENCRYPTION_KEY` environment variable on a server).
+- **No stored photos:** photos are only used to compute the face data and are never saved.
+- **Consent:** registering a student requires confirming that they agreed to face recognition, and the date is recorded.
+- **Checks on uploads:** student IDs and names are checked, and photos must be real JPG or PNG images under 5 MB.
+- **Safe errors:** error messages never show internal details.
+- **Complete deletion:** deleting a student removes their record, face data, attendance history and login account.
+- **Log retention:** audit-log entries are deleted after 180 days.
+
+Commands for whoever runs the server:
+
+```bash
+flask --app app backup-db              # encrypted backup in backups/
+flask --app app restore-db FILE        # restore a backup (asks first)
+flask --app app delete-stored-photos   # delete photos kept by older versions
+flask --app app purge-old-logs         # delete old audit-log entries
+```
+
+See [docs/data-protection.md](docs/data-protection.md) for what is stored and why, the encryption key, settings and upgrading an existing installation.
 
 ## Running the Tests
 
@@ -200,7 +226,7 @@ All team members collaborate on integration, testing and documentation.
 
 ## Privacy and Security
 
-Student photographs and facial embeddings are biometric data. They should be handled securely and must not be uploaded to a public repository. This project is an academic prototype and requires additional security and liveness checks before real-world deployment.
+Facial embeddings are biometric data. The app stores them encrypted, does not keep photographs, and records each student's consent; see [docs/data-protection.md](docs/data-protection.md). The database, backups and the `instance/` folder must never be uploaded to a public repository. This project is an academic prototype and still needs liveness checks and an independent security review before real-world deployment.
 
 ## Project Objective
 

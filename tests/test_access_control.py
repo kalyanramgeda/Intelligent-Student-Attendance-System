@@ -14,6 +14,8 @@ POLICY = {
     ("GET", "/"): {"admin", "teacher", "kiosk", "student"},  # students are redirected
     ("POST", "/register"): {"admin"},
     ("POST", "/edit_student"): {"admin"},
+    ("POST", "/delete_student"): {"admin"},
+    ("POST", "/delete_attendance/1"): {"admin"},
     ("POST", "/mark_attendance"): {"admin", "teacher", "kiosk"},
     ("GET", "/export_attendance"): {"admin", "teacher"},
     ("GET", "/records"): {"admin", "teacher", "student"},
@@ -183,7 +185,8 @@ def test_enrolment_and_attendance_record_who_did_them(app, make_user, sql):
     login(admin, "admin1")
     response = admin.post(
         "/register",
-        data={"student_id": "S9", "name": "Carol Example", "photo": (io.BytesIO(jpeg), "face.jpg")},
+        data={"student_id": "S9", "name": "Carol Example", "consent": "yes",
+              "photo": (io.BytesIO(jpeg), "face.jpg")},
         headers={"X-CSRFToken": csrf_token(admin)},
     )
     assert response.status_code == 200, response.get_json()

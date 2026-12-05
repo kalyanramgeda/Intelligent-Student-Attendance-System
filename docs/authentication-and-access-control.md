@@ -3,6 +3,8 @@
 This document describes the sign-in and access-control layer of the Student Attendance
 System: what it protects, how it works, how to operate it, and what it does not cover.
 The code is in the `auth/` package; `app.py` only declares which permission each route needs.
+Encryption of face data, checks on uploads and backups are covered in
+[data-protection.md](data-protection.md).
 
 ## Why it was needed
 
@@ -24,7 +26,7 @@ The mapping lives in one place, `ROLE_PERMISSIONS` in `auth/access.py`, and the
 | Permission              | What it allows                                         | Administrator | Teacher | Attendance kiosk | Student |
 |-------------------------|--------------------------------------------------------|:---:|:---:|:---:|:---:|
 | `students.view`         | See the list of registered students                    | ✓ | ✓ |   |   |
-| `students.manage`       | Register students, change their name or face photo     | ✓ |   |   |   |
+| `students.manage`       | Register, edit and delete students; delete attendance records | ✓ |   |   |   |
 | `attendance.mark`       | Operate the face-recognition camera                    | ✓ | ✓ | ✓ |   |
 | `attendance.view_all`   | See every student's attendance                         | ✓ | ✓ |   |   |
 | `attendance.view_own`   | See your own attendance                                |   |   |   | ✓ |
@@ -50,6 +52,7 @@ Design choices:
 |------------------------------------------|--------------------------------------------------|
 | `GET /`                                  | signed in (shows only the sections the role allows; students are sent to `/my-attendance`) |
 | `POST /register`, `POST /edit_student`   | `students.manage`                                |
+| `POST /delete_student`, `POST /delete_attendance/<id>` | `students.manage`                  |
 | `POST /mark_attendance`                  | `attendance.mark`                                |
 | `GET /export_attendance`                 | `attendance.export`                              |
 | `GET /records`                           | `attendance.view_all` (all rows) or `attendance.view_own` (own rows only) |
