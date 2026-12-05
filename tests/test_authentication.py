@@ -222,7 +222,7 @@ def test_changes_need_the_csrf_token(client, make_user):
     # With the right token the request reaches the page, which then validates the form.
     valid = client.post("/register", data={}, headers={"X-CSRFToken": csrf_token(client)})
     assert valid.status_code == 400
-    assert valid.get_json()["error"] == "Please complete all registration fields."
+    assert valid.get_json()["error"] == "Please enter the student ID and name."
 
 
 def test_sign_in_form_needs_the_csrf_token(client, make_user):
