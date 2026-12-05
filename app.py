@@ -1,35 +1,30 @@
 
 import os
+import json
 import sqlite3
+import base64
+import uuid
 from datetime import datetime
 from io import BytesIO
 
-# OpenCV refuses to decode images with more pixels than this. Without a limit, a tiny,
-# specially made file can claim to be enormous and use up the server's memory when decoded.
-# It must be set before OpenCV is first imported (by DeepFace and data_protection below).
-os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", str(50_000_000))
-
-import numpy as np  # noqa: E402
-from flask import (  # noqa: E402
+import cv2
+import numpy as np
+from flask import (
     Flask, request, jsonify, redirect, render_template, render_template_string,
     send_file, url_for,
 )
-from deepface import DeepFace  # noqa: E402
+from deepface import DeepFace
+from werkzeug.utils import secure_filename
 
-from auth import (  # noqa: E402
+from auth import (
     audit, create_tables as create_auth_tables, get_current_user, has_permission,
     init_auth, login_required, permission_required,
-)
-from data_protection import (  # noqa: E402
-    CONSENT_MESSAGE, ONE_FACE_MESSAGE, DataKeyError, UserError, clean_name,
-    clean_student_id, decrypt_embedding, delete_student_completely, encrypt_embedding,
-    face_error_message, init_data_protection, prepare_database, read_data_url_photo,
-    read_uploaded_photo, remove_photo_file,
 )
 
 app = Flask(__name__)
 
 os.makedirs("database", exist_ok=True)
+os.makedirs("uploads", exist_ok=True)
 
 DB = os.environ.get("DATABASE_PATH", "database/attendance.db")
 THRESHOLD = 0.30
@@ -41,17 +36,10 @@ app.config["DATABASE"] = DB
 # a route without a rule is refused for everyone.
 init_auth(app)
 
-# Encrypted face data, checks on uploads, safe error messages and data-protection commands
-# (data_protection/). Face photos are only used to compute face data and are never saved.
-init_data_protection(app)
-
 
 def connect_db():
     conn = sqlite3.connect(app.config["DATABASE"])
     conn.row_factory = sqlite3.Row
-    # SQLite ignores FOREIGN KEY rules unless asked: without this, attendance could point
-    # at students who do not exist.
-    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -64,8 +52,7 @@ def initialize_database():
             name TEXT NOT NULL,
             face_embedding TEXT NOT NULL,
             photo_path TEXT,
-            created_at TEXT,
-            consent_given_at TEXT
+            created_at TEXT
         )
     """)
 
@@ -83,17 +70,11 @@ def initialize_database():
 
     create_auth_tables(conn)  # users, auth_sessions, audit_log
 
-    # Upgrade databases made by older versions: add the consent column, encrypt face data
-    # stored as plain text, and delete audit-log entries past the retention period.
-    with app.app_context():
-        prepare_database(conn)
-
     conn.commit()
     conn.close()
 
 
 def get_embedding(image):
-    """Compute the face data of a photo (a numpy array, decoded in memory)."""
     result = DeepFace.represent(
         img_path=image,
         model_name="Facenet512",
@@ -102,27 +83,36 @@ def get_embedding(image):
     )
 
     if len(result) != 1:
-        raise UserError(ONE_FACE_MESSAGE)
+        raise ValueError("Please provide an image containing exactly one face.")
 
     return np.array(result[0]["embedding"], dtype=np.float64)
 
 
-def photo_error_response(error):
-    """Answer a failed photo check or face recognition without revealing internal details.
+def save_live_photo(data_url):
+    """Save a captured webcam data URL and return its path and face embedding."""
+    if not data_url or not data_url.startswith("data:image/"):
+        raise ValueError("Please capture a photo using the camera.")
+    try:
+        encoded = data_url.split(",", 1)[1]
+        image_bytes = base64.b64decode(encoded, validate=True)
+    except Exception:
+        raise ValueError("The captured photo is invalid.")
 
-    Call it from inside the `except` block, so unexpected errors are logged with their cause.
-    """
-    message = face_error_message(error)
-    if message is not None:
-        return jsonify({"error": message}), 400
-    app.logger.exception("Unexpected error while processing a face photo")
-    return jsonify({"error": "The photo could not be processed. Please try again."}), 500
+    image_array = np.frombuffer(image_bytes, np.uint8)
+    image = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("Unable to read the captured photo.")
 
-
-def database_error_response(action):
-    """Answer a database failure without revealing internal details. Call it from `except`."""
-    app.logger.exception("Database error while trying to %s", action)
-    return jsonify({"error": f"Could not {action}. Please try again."}), 500
+    path = os.path.join("uploads", str(uuid.uuid4()) + "_live.jpg")
+    with open(path, "wb") as photo_file:
+        photo_file.write(image_bytes)
+    try:
+        embedding = get_embedding(path)
+        return path, embedding
+    except Exception:
+        if os.path.exists(path):
+            os.remove(path)
+        raise
 
 
 def cosine_distance(first, second):
@@ -148,7 +138,7 @@ def home():
     students = []
     if has_permission("students.view"):
         students = conn.execute(
-            "SELECT student_id, name, consent_given_at FROM students ORDER BY name"
+            "SELECT student_id, name FROM students ORDER BY name"
         ).fetchall()
 
     records = []
@@ -186,49 +176,42 @@ def register():
     if has_file == has_live_photo:
         return jsonify({"error": "Choose either a photo file or capture a live photo, not both."}), 400
 
-    # Face data is biometric personal data: record that the student agreed to its use.
-    if request.form.get("consent") != "yes":
-        return jsonify({"error": CONSENT_MESSAGE}), 400
-
-    try:
-        student_id = clean_student_id(student_id)
-        name = clean_name(name)
-    except UserError as error:
-        return jsonify({"error": str(error)}), 400
-
     conn = connect_db()
-    try:
-        existing = conn.execute(
-            "SELECT student_id FROM students WHERE student_id = ?", (student_id,)
-        ).fetchone()
-        if existing:
-            return jsonify({"error": "Student ID already registered."}), 400
+    existing = conn.execute(
+        "SELECT student_id FROM students WHERE student_id = ?", (student_id,)
+    ).fetchone()
+    if existing:
+        conn.close()
+        return jsonify({"error": "Student ID already registered."}), 400
 
-        try:
-            # The photo is checked and decoded in memory and only used to compute the face
-            # data; it is never saved to disk.
-            image = read_data_url_photo(photo_data) if has_live_photo else read_uploaded_photo(photo)
-            embedding = get_embedding(image)
-        except Exception as error:
-            return photo_error_response(error)
+    path = None
+    try:
+        if has_live_photo:
+            path, embedding = save_live_photo(photo_data)
+        else:
+            filename = secure_filename(photo.filename)
+            if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
+                return jsonify({"error": "Only JPG and PNG images are allowed."}), 400
+            path = os.path.join("uploads", str(uuid.uuid4()) + "_" + filename)
+            photo.save(path)
+            embedding = get_embedding(path)
 
         conn.execute("""
             INSERT INTO students
-            (student_id, name, face_embedding, photo_path, created_at, consent_given_at)
-            VALUES (?, ?, ?, NULL, ?, ?)
-        """, (student_id, name, encrypt_embedding(embedding), datetime.now().isoformat(),
-              datetime.now().astimezone().isoformat(timespec="seconds")))
+            (student_id, name, face_embedding, photo_path, created_at)
+            VALUES (?, ?, ?, ?, ?)
+        """, (student_id, name, json.dumps(embedding.tolist()), path,
+              datetime.now().isoformat()))
         conn.commit()
-    except sqlite3.IntegrityError:
+    except Exception as e:
         conn.rollback()
-        return jsonify({"error": "Student ID already registered."}), 400
-    except sqlite3.Error:
-        conn.rollback()
-        return database_error_response("register the student")
+        if path and os.path.exists(path):
+            os.remove(path)
+        return jsonify({"error": f"Registration failed: {str(e)}"}), 400
     finally:
         conn.close()
 
-    audit("student_registered", target=student_id, detail=f"name: {name}; consent recorded")
+    audit("student_registered", target=student_id, detail=f"name: {name}")
     return jsonify({"message": f"{name} registered successfully!"})
 
 
@@ -240,31 +223,37 @@ def delete_student():
         return jsonify({"error": "Student ID is required."}), 400
 
     conn = connect_db()
-    try:
-        student = conn.execute(
-            "SELECT name, photo_path FROM students WHERE student_id = ?", (student_id,)
-        ).fetchone()
-        if not student:
-            return jsonify({"error": "Student not found."}), 404
-
-        # Record, encrypted face data, attendance history and login account, all or nothing.
-        attendance_deleted, username = delete_student_completely(conn, student_id)
-        conn.commit()
-    except sqlite3.Error:
-        conn.rollback()
-        return database_error_response("delete the student")
-    finally:
+    student = conn.execute(
+        "SELECT name, photo_path FROM students WHERE student_id = ?", (student_id,)
+    ).fetchone()
+    if not student:
         conn.close()
+        return jsonify({"error": "Student not found."}), 404
 
-    remove_photo_file(student["photo_path"])  # only older versions kept photos
+    try:
+        conn.execute("DELETE FROM attendance WHERE student_id = ?", (student_id,))
+        conn.execute("DELETE FROM students WHERE student_id = ?", (student_id,))
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": f"Delete failed: {str(e)}"}), 500
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
-    detail = f"name: {student['name']}; {attendance_deleted} attendance record(s) deleted"
-    message = f"Student {student['name']} was deleted, with their face data and attendance history"
-    if username:
-        detail += f"; login account {username!r} deleted"
-        message += " and their login account"
-    audit("student_deleted", target=student_id, detail=detail)
-    return jsonify({"message": message + "."})
+    photo_path = student["photo_path"]
+    if photo_path and os.path.exists(photo_path):
+        try:
+            os.remove(photo_path)
+        except OSError:
+            pass
+
+    audit("student_deleted", target=student_id,
+          detail=f"name: {student['name']}; attendance history deleted")
+    return jsonify({"message": f"Student {student['name']} and their attendance history were deleted."})
 
 
 @app.route("/delete_attendance/<int:attendance_id>", methods=["POST"])
@@ -297,45 +286,58 @@ def edit_student():
         return jsonify({"error": "Student ID and name are required."}), 400
 
     conn = connect_db()
+    student = conn.execute(
+        "SELECT * FROM students WHERE student_id = ?", (student_id,)
+    ).fetchone()
+
+    if not student:
+        conn.close()
+        return jsonify({"error": "Student not found."}), 404
+
+    old_photo_path = student["photo_path"]
+    new_photo_path = None
+
     try:
-        student = conn.execute(
-            "SELECT photo_path FROM students WHERE student_id = ?", (student_id,)
-        ).fetchone()
-        if not student:
-            return jsonify({"error": "Student not found."}), 404
+        if photo and photo.filename:
+            filename = secure_filename(photo.filename)
+            if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
+                return jsonify({"error": "Only JPG and PNG images are allowed."}), 400
 
-        try:
-            name = clean_name(name)
-            # A new photo is checked and decoded in memory; only its face data is stored.
-            embedding = None
-            if photo and photo.filename:
-                embedding = get_embedding(read_uploaded_photo(photo))
-        except Exception as error:
-            return photo_error_response(error)
+            new_photo_path = os.path.join(
+                "uploads", str(uuid.uuid4()) + "_" + filename
+            )
+            photo.save(new_photo_path)
+            embedding = get_embedding(new_photo_path)
 
-        if embedding is not None:
             conn.execute("""
                 UPDATE students
-                SET name = ?, face_embedding = ?, photo_path = NULL
+                SET name = ?, face_embedding = ?, photo_path = ?
                 WHERE student_id = ?
-            """, (name, encrypt_embedding(embedding), student_id))
+            """, (name, json.dumps(embedding.tolist()), new_photo_path, student_id))
         else:
             conn.execute(
                 "UPDATE students SET name = ? WHERE student_id = ?",
                 (name, student_id)
             )
+
         conn.commit()
-    except sqlite3.Error:
+
+        if new_photo_path and old_photo_path and os.path.exists(old_photo_path):
+            try:
+                os.remove(old_photo_path)
+            except OSError:
+                pass
+
+    except Exception as e:
         conn.rollback()
-        return database_error_response("update the student")
+        if new_photo_path and os.path.exists(new_photo_path):
+            os.remove(new_photo_path)
+        return jsonify({"error": f"Update failed: {str(e)}"}), 400
     finally:
         conn.close()
 
-    if embedding is not None:
-        remove_photo_file(student["photo_path"])  # a photo kept by an older version
-
     # A new face photo changes whose face is accepted for this student, so log it.
-    change = "face photo replaced, name: " if embedding is not None else "name: "
+    change = "face photo replaced, name: " if new_photo_path else "name: "
     audit("student_updated", target=student_id, detail=change + name)
     return jsonify({"message": f"Student {name} updated successfully."})
 
@@ -343,21 +345,31 @@ def edit_student():
 @app.route("/mark_attendance", methods=["POST"])
 @permission_required("attendance.mark")
 def mark_attendance():
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        data = {}
+    data = request.get_json(silent=True) or {}
+    image_data = data.get("image", "")
+
+    if not image_data.startswith("data:image/"):
+        return jsonify({"error": "Invalid camera image."}), 400
 
     try:
-        # Checked and decoded in memory; the camera image is never saved.
-        image = read_data_url_photo(data.get("image", ""), missing_message="Invalid camera image.")
+        encoded = image_data.split(",", 1)[1]
+        image_bytes = base64.b64decode(encoded)
+
+        image_array = np.frombuffer(image_bytes, np.uint8)
+        image = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
+
+        if image is None:
+            return jsonify({"error": "Unable to read camera image."}), 400
+
         live_embedding = get_embedding(image)
-    except Exception as error:
-        return photo_error_response(error)
+
+    except Exception as e:
+        return jsonify({"error": f"Face capture failed: {str(e)}"}), 400
 
     conn = connect_db()
 
     students = conn.execute(
-        "SELECT student_id, name, face_embedding FROM students"
+        "SELECT * FROM students"
     ).fetchall()
 
     if not students:
@@ -367,28 +379,24 @@ def mark_attendance():
     best_match = None
     best_distance = float("inf")
 
-    try:
-        for student in students:
-            # Face data is stored encrypted and only decrypted in memory to compare it.
-            stored_embedding = decrypt_embedding(student["face_embedding"])
+    for student in students:
+        stored_embedding = np.array(
+            json.loads(student["face_embedding"]),
+            dtype=np.float64
+        )
 
-            distance = cosine_distance(live_embedding, stored_embedding)
+        distance = cosine_distance(live_embedding, stored_embedding)
 
-            if distance < best_distance:
-                best_distance = distance
-                best_match = student
-    except DataKeyError:
-        conn.close()
-        app.logger.exception("Stored face data could not be decrypted")
-        return jsonify({
-            "error": "Stored face data could not be read. "
-                     "Ask the administrator to check the data encryption key."
-        }), 500
+        if distance < best_distance:
+            best_distance = distance
+            best_match = student
 
     if best_match is None or best_distance > THRESHOLD:
         conn.close()
-        # The match distance is not sent back: it would help someone tune a fake face.
-        return jsonify({"error": "Face not recognized. Attendance not marked."}), 404
+        return jsonify({
+            "error": "Face not recognized. Attendance not marked.",
+            "distance": round(best_distance, 4)
+        }), 404
 
     now = datetime.now()
     date = now.strftime("%Y-%m-%d")
@@ -413,6 +421,7 @@ def mark_attendance():
             "name": best_match["name"],
             "date": date,
             "time": time,
+            "distance": round(best_distance, 4)
         }
 
     except sqlite3.IntegrityError:
@@ -427,7 +436,7 @@ def mark_attendance():
         return jsonify(result), 409
 
     audit("attendance_marked", target=result["student_id"],
-          detail=f"face distance {round(best_distance, 4)}")
+          detail=f"face distance {result['distance']}")
     return jsonify(result)
 
 
@@ -668,24 +677,6 @@ PAGE = """
             font-weight: bold;
         }
 
-        .consent {
-            display: flex;
-            gap: 8px;
-            align-items: flex-start;
-            margin: 6px 0 10px;
-            font-size: 14px;
-        }
-
-        .consent input {
-            width: auto;
-            margin: 3px 0 0;
-        }
-
-        .privacy-note {
-            font-size: 13px;
-            color: #64748b;
-        }
-
         @media(max-width: 500px) {
             .container { padding: 10px; }
         }
@@ -740,12 +731,6 @@ PAGE = """
                     <img id="registrationPhotoPreview" alt="Captured student preview" style="display:none;max-width:180px;border-radius:8px;">
                 </div>
 
-                <label class="consent">
-                    <input type="checkbox" name="consent" value="yes" required>
-                    <span>The student has agreed to their face being used to record attendance.</span>
-                </label>
-                <p class="privacy-note">The photo is only used to create encrypted face data. The photo itself is not stored.</p>
-
                 <button type="submit">Register Student</button>
             </form>
 
@@ -780,7 +765,7 @@ PAGE = """
                 <tr>
                     <th>Student ID</th>
                     <th>Name</th>
-                    {% if has_permission('students.manage') %}<th>Consent recorded</th><th>Actions</th>{% endif %}
+                    {% if has_permission('students.manage') %}<th>Actions</th>{% endif %}
                 </tr>
 
                 {% for student in students %}
@@ -788,7 +773,6 @@ PAGE = """
                     <td>{{ student.student_id }}</td>
                     <td>{{ student.name }}</td>
                     {% if has_permission('students.manage') %}
-                    <td>{{ student.consent_given_at[:10] if student.consent_given_at else "Not recorded" }}</td>
                     <td>
                         <button type="button" class="edit-student-button" data-student-id="{{ student.student_id }}" data-student-name="{{ student.name }}">Edit</button>
                         <button type="button" class="delete-student-button" data-student-id="{{ student.student_id }}" data-student-name="{{ student.name }}" style="background:#dc2626;">Delete</button>
@@ -796,7 +780,7 @@ PAGE = """
                     {% endif %}
                 </tr>
                 {% else %}
-                <tr><td colspan="4">No students registered.</td></tr>
+                <tr><td colspan="3">No students registered.</td></tr>
                 {% endfor %}
             </table>
         </div>
@@ -814,7 +798,7 @@ PAGE = """
             <input name="name" id="editStudentName" required>
             <label>Replace Student Photo (optional)</label>
             <input type="file" name="photo" accept=".jpg,.jpeg,.png">
-            <p class="privacy-note">If you upload a new photo, the face-recognition data will also be updated. The photo itself is not stored.</p>
+            <p style="font-size:13px;color:#64748b;">If you upload a new photo, the face-recognition data will also be updated.</p>
             <button type="submit">Save Changes</button>
             <button type="button" onclick="closeEditStudent()" style="background:#64748b;">Cancel</button>
         </form>
@@ -1024,7 +1008,7 @@ document.querySelectorAll(".delete-student-button").forEach(button => {
     button.addEventListener("click", async () => {
         const studentId = button.dataset.studentId;
         const studentName = button.dataset.studentName;
-        if (!confirm(`Delete ${studentName} (${studentId})? This also deletes their face data, all their attendance history and their login account. It cannot be undone.`)) return;
+        if (!confirm(`Delete ${studentName} (${studentId})? This also deletes all attendance history for this student.`)) return;
         const formData = new FormData();
         formData.append("student_id", studentId);
         try {
@@ -1148,7 +1132,7 @@ async function captureFace() {
 
 
 # Create the tables when the module loads, so the app and the `flask create-admin`
-# command also work when started with `flask run` or a production WSGI server.
+# command also work when started with `flask run` or a producon WSGI server.
 initialize_database()
 
 
