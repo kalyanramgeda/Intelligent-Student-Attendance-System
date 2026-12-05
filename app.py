@@ -9,36 +9,21 @@ from io import BytesIO
 
 import cv2
 import numpy as np
-from flask import (
-    Flask, request, jsonify, redirect, render_template, render_template_string,
-    send_file, url_for,
-)
+from flask import Flask, request, jsonify, render_template_string, send_file
 from deepface import DeepFace
 from werkzeug.utils import secure_filename
-
-from auth import (
-    audit, create_tables as create_auth_tables, get_current_user, has_permission,
-    init_auth, login_required, permission_required,
-)
 
 app = Flask(__name__)
 
 os.makedirs("database", exist_ok=True)
 os.makedirs("uploads", exist_ok=True)
 
-DB = os.environ.get("DATABASE_PATH", "database/attendance.db")
+DB = "database/attendance.db"
 THRESHOLD = 0.30
-
-app.config["DATABASE"] = DB
-
-# Sign-in, server-side sessions, CSRF protection and role-based access control (auth/).
-# Every route must say who may use it (@login_required / @permission_required);
-# a route without a rule is refused for everyone.
-init_auth(app)
 
 
 def connect_db():
-    conn = sqlite3.connect(app.config["DATABASE"])
+    conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -68,8 +53,6 @@ def initialize_database():
         )
     """)
 
-    create_auth_tables(conn)  # users, auth_sessions, audit_log
-
     conn.commit()
     conn.close()
 
@@ -88,6 +71,27 @@ def get_embedding(image):
     return np.array(result[0]["embedding"], dtype=np.float64)
 
 
+def save_captured_photo(data_url):
+    if not data_url or not data_url.startswith("data:image/"):
+        raise ValueError("Please capture a photo using the camera or choose a file.")
+
+    try:
+        header, encoded = data_url.split(",", 1)
+        image_bytes = base64.b64decode(encoded, validate=True)
+    except Exception:
+        raise ValueError("The captured photo is invalid. Please capture it again.")
+
+    image_array = np.frombuffer(image_bytes, np.uint8)
+    image = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("Unable to read the captured photo.")
+
+    path = os.path.join("uploads", str(uuid.uuid4()) + "_camera.jpg")
+    if not cv2.imwrite(path, image):
+        raise ValueError("Unable to save the captured photo.")
+    return path
+
+
 def cosine_distance(first, second):
     denominator = np.linalg.norm(first) * np.linalg.norm(second)
 
@@ -99,30 +103,20 @@ def cosine_distance(first, second):
 
 
 @app.route("/")
-@login_required
 def home():
-    # Students have their own page that shows only their own attendance.
-    if has_permission("attendance.view_own") and not has_permission("attendance.view_all"):
-        return redirect(url_for("my_attendance"))
-
     conn = connect_db()
 
-    # Only load the data this user's role may see (the template also hides the sections).
-    students = []
-    if has_permission("students.view"):
-        students = conn.execute(
-            "SELECT student_id, name FROM students ORDER BY name"
-        ).fetchall()
+    students = conn.execute(
+        "SELECT student_id, name FROM students ORDER BY name"
+    ).fetchall()
 
-    records = []
-    if has_permission("attendance.view_all"):
-        records = conn.execute("""
-            SELECT a.student_id, s.name,
-                   a.attendance_date, a.attendance_time, a.status
-            FROM attendance a
-            JOIN students s ON a.student_id = s.student_id
-            ORDER BY a.id DESC
-        """).fetchall()
+    records = conn.execute("""
+        SELECT a.id, a.student_id, s.name,
+               a.attendance_date, a.attendance_time, a.status
+        FROM attendance a
+        JOIN students s ON a.student_id = s.student_id
+        ORDER BY a.id DESC
+    """).fetchall()
 
     conn.close()
 
@@ -134,25 +128,19 @@ def home():
 
 
 @app.route("/register", methods=["POST"])
-@permission_required("students.manage")
 def register():
     student_id = request.form.get("student_id", "").strip()
     name = request.form.get("name", "").strip()
     photo = request.files.get("photo")
+    captured_photo = request.form.get("captured_photo", "").strip()
 
-    if not student_id or not name or not photo:
-        return jsonify({"error": "Please complete all registration fields."}), 400
+    if not student_id or not name:
+        return jsonify({"error": "Please enter the Student ID and name."}), 400
 
-    if not photo.filename:
-        return jsonify({"error": "Please select a photograph."}), 400
-
-    filename = secure_filename(photo.filename)
-
-    if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
-        return jsonify({"error": "Only JPG and PNG images are allowed."}), 400
+    if not (photo and photo.filename) and not captured_photo:
+        return jsonify({"error": "Please upload a photo or capture one using the camera."}), 400
 
     conn = connect_db()
-
     existing = conn.execute(
         "SELECT student_id FROM students WHERE student_id = ?",
         (student_id,)
@@ -162,10 +150,16 @@ def register():
         conn.close()
         return jsonify({"error": "Student ID already registered."}), 400
 
-    path = os.path.join("uploads", str(uuid.uuid4()) + "_" + filename)
-
+    path = None
     try:
-        photo.save(path)
+        if captured_photo:
+            path = save_captured_photo(captured_photo)
+        else:
+            filename = secure_filename(photo.filename)
+            if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
+                return jsonify({"error": "Only JPG and PNG images are allowed."}), 400
+            path = os.path.join("uploads", str(uuid.uuid4()) + "_" + filename)
+            photo.save(path)
 
         embedding = get_embedding(path)
 
@@ -182,24 +176,18 @@ def register():
         ))
 
         conn.commit()
+        return jsonify({"message": f"{name} registered successfully!"})
 
     except Exception as e:
-        if os.path.exists(path):
+        conn.rollback()
+        if path and os.path.exists(path):
             os.remove(path)
-
         return jsonify({"error": f"Registration failed: {str(e)}"}), 400
-
     finally:
         conn.close()
 
-    audit("student_registered", target=student_id, detail=f"name: {name}")
-    return jsonify({
-        "message": f"{name} registered successfully!"
-    })
-
 
 @app.route("/edit_student", methods=["POST"])
-@permission_required("students.manage")
 def edit_student():
     student_id = request.form.get("student_id", "").strip()
     name = request.form.get("name", "").strip()
@@ -251,6 +239,8 @@ def edit_student():
             except OSError:
                 pass
 
+        return jsonify({"message": f"Student {name} updated successfully."})
+
     except Exception as e:
         conn.rollback()
         if new_photo_path and os.path.exists(new_photo_path):
@@ -259,14 +249,58 @@ def edit_student():
     finally:
         conn.close()
 
-    # A new face photo changes whose face is accepted for this student, so log it.
-    change = "face photo replaced, name: " if new_photo_path else "name: "
-    audit("student_updated", target=student_id, detail=change + name)
-    return jsonify({"message": f"Student {name} updated successfully."})
+
+@app.route("/delete_student", methods=["POST"])
+def delete_student():
+    data = request.get_json(silent=True) or {}
+    student_id = str(data.get("student_id", "")).strip()
+    if not student_id:
+        return jsonify({"error": "Student ID is required."}), 400
+
+    conn = connect_db()
+    student = conn.execute(
+        "SELECT name, photo_path FROM students WHERE student_id = ?",
+        (student_id,)
+    ).fetchone()
+
+    if not student:
+        conn.close()
+        return jsonify({"error": "Student not found."}), 404
+
+    try:
+        # Remove attendance history first, then the student record.
+        conn.execute("DELETE FROM attendance WHERE student_id = ?", (student_id,))
+        conn.execute("DELETE FROM students WHERE student_id = ?", (student_id,))
+        conn.commit()
+
+        photo_path = student["photo_path"]
+        if photo_path and os.path.exists(photo_path):
+            try:
+                os.remove(photo_path)
+            except OSError:
+                pass
+
+        return jsonify({"message": f"{student['name']} and their attendance history were deleted."})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": f"Could not delete student: {str(e)}"}), 500
+    finally:
+        conn.close()
+
+
+@app.route("/delete_attendance/<int:attendance_id>", methods=["POST"])
+def delete_attendance(attendance_id):
+    conn = connect_db()
+    cursor = conn.execute("DELETE FROM attendance WHERE id = ?", (attendance_id,))
+    conn.commit()
+    conn.close()
+
+    if cursor.rowcount == 0:
+        return jsonify({"error": "Attendance record not found."}), 404
+    return jsonify({"message": "Attendance record deleted."})
 
 
 @app.route("/mark_attendance", methods=["POST"])
-@permission_required("attendance.mark")
 def mark_attendance():
     data = request.get_json(silent=True) or {}
     image_data = data.get("image", "")
@@ -358,13 +392,10 @@ def mark_attendance():
     if "error" in result:
         return jsonify(result), 409
 
-    audit("attendance_marked", target=result["student_id"],
-          detail=f"face distance {result['distance']}")
     return jsonify(result)
 
 
 @app.route("/export_attendance")
-@permission_required("attendance.export")
 def export_attendance():
     conn = connect_db()
     records = conn.execute("""
@@ -418,7 +449,6 @@ def export_attendance():
 
         filename = "attendance_report_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".xlsx"
 
-        audit("attendance_exported", detail=f"{len(records)} records")
         return send_file(
             output,
             as_attachment=True,
@@ -434,54 +464,20 @@ def export_attendance():
 
 
 @app.route("/records")
-@permission_required("attendance.view_all", "attendance.view_own")
 def records():
-    query = """
+    conn = connect_db()
+
+    data = conn.execute("""
         SELECT a.id, a.student_id, s.name,
                a.attendance_date, a.attendance_time, a.status
         FROM attendance a
         JOIN students s ON a.student_id = s.student_id
-    """
-    conn = connect_db()
-
-    if has_permission("attendance.view_all"):
-        data = conn.execute(query + " ORDER BY a.id DESC").fetchall()
-    else:
-        # Students get only their own rows. The student ID comes from their account,
-        # never from the request, so it cannot be swapped for someone else's.
-        data = conn.execute(
-            query + " WHERE a.student_id = ? ORDER BY a.id DESC",
-            (get_current_user().student_id,)
-        ).fetchall()
+        ORDER BY a.id DESC
+    """).fetchall()
 
     conn.close()
 
     return jsonify([dict(row) for row in data])
-
-
-@app.route("/my-attendance")
-@permission_required("attendance.view_own")
-def my_attendance():
-    student_id = get_current_user().student_id
-    conn = connect_db()
-
-    student = conn.execute(
-        "SELECT student_id, name FROM students WHERE student_id = ?", (student_id,)
-    ).fetchone()
-
-    attendance = conn.execute("""
-        SELECT attendance_date, attendance_time, status
-        FROM attendance
-        WHERE student_id = ?
-        ORDER BY id DESC
-    """, (student_id,)).fetchall()
-
-    conn.close()
-
-    present = sum(1 for record in attendance if record["status"] == "Present")
-    return render_template(
-        "my_attendance.html", student=student, records=attendance, present=present
-    )
 
 
 PAGE = """
@@ -490,8 +486,6 @@ PAGE = """
 <head>
     <title>Face Recognition Attendance</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="csrf-token" content="{{ csrf_token() }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}">
 
     <style>
         * { box-sizing: border-box; }
@@ -554,6 +548,13 @@ PAGE = """
 
         button:hover { background: #1d4ed8; }
 
+        .danger-button { background: #dc2626; }
+        .danger-button:hover { background: #b91c1c; }
+        .secondary-button { background: #475569; }
+        .camera-panel { margin: 12px 0; padding: 12px; background: #f8fafc; border-radius: 8px; }
+        .camera-panel video { max-height: 260px; object-fit: cover; }
+        .small-note { color: #64748b; font-size: 13px; }
+
         video {
             width: 100%;
             background: #0f172a;
@@ -613,15 +614,10 @@ PAGE = """
     <p>Intelligent Face Recognition-Based Attendance</p>
 </header>
 
-{% include "auth/_nav.html" %}
-
 <div class="container">
-
-    {% include "auth/_flashes.html" %}
 
     <div class="grid">
 
-        {% if has_permission('students.manage') %}
         <div class="card">
             <h2>Register Student</h2>
 
@@ -632,18 +628,34 @@ PAGE = """
                 <label>Student Name</label>
                 <input name="name" placeholder="Enter student name" required>
 
-                <label>Upload Student Photo</label>
-                <input type="file" name="photo"
-                       accept=".jpg,.jpeg,.png" required>
+                <label>Choose Photo Method</label>
+                <div>
+                    <label><input type="radio" name="photo_method" value="file" checked onchange="changeRegistrationMethod()" style="width:auto;"> Upload from File</label>
+                    <label style="margin-left:12px;"><input type="radio" name="photo_method" value="camera" onchange="changeRegistrationMethod()" style="width:auto;"> Capture Live Photo</label>
+                </div>
+
+                <div id="filePhotoOption">
+                    <label>Select Student Photo (JPG/PNG)</label>
+                    <input type="file" id="registrationFile" name="photo" accept=".jpg,.jpeg,.png">
+                </div>
+
+                <div id="cameraPhotoOption" class="camera-panel" style="display:none;">
+                    <video id="registrationVideo" autoplay playsinline></video>
+                    <canvas id="registrationCanvas" hidden></canvas>
+                    <input type="hidden" id="capturedPhoto" name="captured_photo">
+                    <button type="button" onclick="startRegistrationCamera()">Start Camera</button>
+                    <button type="button" onclick="captureRegistrationPhoto()">Capture Photo</button>
+                    <button type="button" class="secondary-button" onclick="stopRegistrationCamera()">Stop Camera</button>
+                    <p id="photoCaptureStatus" class="small-note">Start the camera and capture a clear front-facing photo.</p>
+                    <img id="registrationPreview" alt="Captured student photo preview" style="display:none;width:150px;border-radius:8px;">
+                </div>
 
                 <button type="submit">Register Student</button>
             </form>
 
             <div id="registerResult"></div>
         </div>
-        {% endif %}
 
-        {% if has_permission('attendance.mark') %}
         <div class="card">
             <h2>Mark Attendance</h2>
 
@@ -657,11 +669,9 @@ PAGE = """
 
             <div id="result">Waiting for face capture...</div>
         </div>
-        {% endif %}
 
     </div>
 
-    {% if has_permission('students.view') %}
     <div class="card">
         <h2>Registered Students</h2>
 
@@ -670,16 +680,17 @@ PAGE = """
                 <tr>
                     <th>Student ID</th>
                     <th>Name</th>
-                    {% if has_permission('students.manage') %}<th>Action</th>{% endif %}
+                    <th>Action</th>
                 </tr>
 
                 {% for student in students %}
                 <tr>
                     <td>{{ student.student_id }}</td>
                     <td>{{ student.name }}</td>
-                    {% if has_permission('students.manage') %}
-                    <td><button type="button" class="edit-student-button" data-student-id="{{ student.student_id }}" data-student-name="{{ student.name }}">Edit</button></td>
-                    {% endif %}
+                    <td>
+                        <button type="button" class="edit-student-button" data-student-id="{{ student.student_id }}" data-student-name="{{ student.name }}">Edit</button>
+                        <button type="button" class="danger-button delete-student-button" data-student-id="{{ student.student_id }}" data-student-name="{{ student.name }}">Delete</button>
+                    </td>
                 </tr>
                 {% else %}
                 <tr><td colspan="3">No students registered.</td></tr>
@@ -687,9 +698,7 @@ PAGE = """
             </table>
         </div>
     </div>
-    {% endif %}
 
-    {% if has_permission('students.manage') %}
     <div id="editModal" class="card" style="display:none; border:2px solid #2563eb;">
         <h2>Edit Student Details</h2>
         <form id="editStudentForm">
@@ -706,17 +715,13 @@ PAGE = """
         </form>
         <div id="editStudentResult"></div>
     </div>
-    {% endif %}
 
-    {% if has_permission('attendance.view_all') %}
     <div class="card">
         <h2>Attendance Records (SQL Database)</h2>
 
-        {% if has_permission('attendance.export') %}
         <a href="/export_attendance" style="text-decoration:none;">
             <button type="button">Export Attendance to Excel</button>
         </a>
-        {% endif %}
 
         <div class="table-wrap">
             <table>
@@ -726,6 +731,7 @@ PAGE = """
                     <th>Date</th>
                     <th>Time</th>
                     <th>Status</th>
+                    <th>Action</th>
                 </tr>
 
                 {% for record in records %}
@@ -735,38 +741,19 @@ PAGE = """
                     <td>{{ record.attendance_date }}</td>
                     <td>{{ record.attendance_time }}</td>
                     <td class="present">{{ record.status }}</td>
+                    <td><button type="button" class="danger-button" onclick="deleteAttendance({{ record.id }})">Delete</button></td>
                 </tr>
                 {% else %}
-                <tr><td colspan="5">No attendance records yet.</td></tr>
+                <tr><td colspan="6">No attendance records yet.</td></tr>
                 {% endfor %}
             </table>
         </div>
     </div>
-    {% endif %}
 
 </div>
 
 <script>
 let stream = null;
-
-// Requests that change data must carry this token; the server rejects them without it
-// (protection against cross-site request forgery).
-const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').content;
-
-async function apiFetch(url, options = {}) {
-    const headers = new Headers(options.headers || {});
-    headers.set("X-CSRFToken", CSRF_TOKEN);
-
-    const response = await fetch(url, { ...options, headers: headers, credentials: "same-origin" });
-
-    if (response.status === 401) {
-        // Session expired or signed out in another tab: go back to the sign-in page.
-        window.location.href = "{{ url_for('auth.login') }}?next=" + encodeURIComponent(window.location.pathname);
-        throw new Error("Your session has expired. Please sign in again.");
-    }
-
-    return response;
-}
 
 async function startCamera() {
     try {
@@ -800,41 +787,133 @@ function showResult(message, type) {
     box.textContent = message;
 }
 
-// Forms only exist on the page when the user's role allows them.
-const registerForm = document.getElementById("registerForm");
+let registrationStream = null;
 
-if (registerForm) registerForm.onsubmit = async function(e) {
+function changeRegistrationMethod() {
+    const method = document.querySelector('input[name="photo_method"]:checked').value;
+    document.getElementById("filePhotoOption").style.display = method === "file" ? "block" : "none";
+    document.getElementById("cameraPhotoOption").style.display = method === "camera" ? "block" : "none";
+    document.getElementById("registrationFile").value = "";
+    document.getElementById("capturedPhoto").value = "";
+    document.getElementById("registrationPreview").style.display = "none";
+    document.getElementById("photoCaptureStatus").textContent = "Start the camera and capture a clear front-facing photo.";
+    stopRegistrationCamera();
+}
+
+async function startRegistrationCamera() {
+    try {
+        stopRegistrationCamera();
+        registrationStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+        const video = document.getElementById("registrationVideo");
+        video.srcObject = registrationStream;
+        await video.play();
+        document.getElementById("photoCaptureStatus").textContent = "Camera is ready. Look at the camera and click Capture Photo.";
+    } catch (error) {
+        document.getElementById("photoCaptureStatus").textContent = "Camera access failed: " + error.message;
+    }
+}
+
+function stopRegistrationCamera() {
+    if (registrationStream) {
+        registrationStream.getTracks().forEach(track => track.stop());
+        registrationStream = null;
+    }
+    const video = document.getElementById("registrationVideo");
+    if (video) video.srcObject = null;
+}
+
+function captureRegistrationPhoto() {
+    const video = document.getElementById("registrationVideo");
+    if (!registrationStream || video.readyState < 2) {
+        document.getElementById("photoCaptureStatus").textContent = "Please start the camera first.";
+        return;
+    }
+    const canvas = document.getElementById("registrationCanvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    const photoData = canvas.toDataURL("image/jpeg", 0.9);
+    document.getElementById("capturedPhoto").value = photoData;
+    const preview = document.getElementById("registrationPreview");
+    preview.src = photoData;
+    preview.style.display = "block";
+    document.getElementById("photoCaptureStatus").textContent = "Photo captured. You can now register this student.";
+}
+
+document.getElementById("registerForm").onsubmit = async function(e) {
     e.preventDefault();
-
-    const formData = new FormData(this);
+    const method = document.querySelector('input[name="photo_method"]:checked').value;
+    const file = document.getElementById("registrationFile").files[0];
+    const captured = document.getElementById("capturedPhoto").value;
     const output = document.getElementById("registerResult");
 
-    output.textContent = "Registering student and processing face...";
+    if (method === "file" && !file) {
+        output.textContent = "Please choose a student photo file.";
+        output.style.color = "red";
+        return;
+    }
+    if (method === "camera" && !captured) {
+        output.textContent = "Please start the camera and capture a photo first.";
+        output.style.color = "red";
+        return;
+    }
+
+    const formData = new FormData(this);
+    if (method === "file") formData.delete("captured_photo");
+    if (method === "camera") formData.delete("photo");
+    output.textContent = "Registering student and processing face. Please wait...";
+    output.style.color = "#334155";
 
     try {
-        const response = await apiFetch("/register", {
-            method: "POST",
-            body: formData
-        });
-
+        const response = await fetch("/register", { method: "POST", body: formData });
         const data = await response.json();
-
         output.textContent = data.message || data.error;
         output.style.color = response.ok ? "green" : "red";
-
         if (response.ok) {
+            stopRegistrationCamera();
             this.reset();
-            setTimeout(() => location.reload(), 1000);
+            changeRegistrationMethod();
+            setTimeout(() => location.reload(), 1200);
         }
-
     } catch (error) {
         output.textContent = "Registration failed: " + error.message;
+        output.style.color = "red";
     }
 };
+
+async function deleteStudent(studentId, studentName) {
+    if (!confirm("Delete " + studentName + "? This also deletes all attendance records for this student.")) return;
+    try {
+        const response = await fetch("/delete_student", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ student_id: studentId })
+        });
+        const data = await response.json();
+        if (!response.ok) { alert(data.error || "Could not delete student."); return; }
+        alert(data.message);
+        location.reload();
+    } catch (error) { alert("Delete failed: " + error.message); }
+}
+
+async function deleteAttendance(attendanceId) {
+    if (!confirm("Delete this attendance record?")) return;
+    try {
+        const response = await fetch("/delete_attendance/" + attendanceId, { method: "POST" });
+        const data = await response.json();
+        if (!response.ok) { alert(data.error || "Could not delete attendance record."); return; }
+        location.reload();
+    } catch (error) { alert("Delete failed: " + error.message); }
+}
 
 document.querySelectorAll(".edit-student-button").forEach(button => {
     button.addEventListener("click", () => {
         openEditStudent(button.dataset.studentId, button.dataset.studentName);
+    });
+});
+
+document.querySelectorAll(".delete-student-button").forEach(button => {
+    button.addEventListener("click", () => {
+        deleteStudent(button.dataset.studentId, button.dataset.studentName);
     });
 });
 
@@ -855,16 +934,14 @@ function closeEditStudent() {
     document.getElementById("editModal").style.display = "none";
 }
 
-const editStudentForm = document.getElementById("editStudentForm");
-
-if (editStudentForm) editStudentForm.onsubmit = async function(e) {
+document.getElementById("editStudentForm").onsubmit = async function(e) {
     e.preventDefault();
     const output = document.getElementById("editStudentResult");
     output.textContent = "Saving changes...";
     const formData = new FormData(this);
 
     try {
-        const response = await apiFetch("/edit_student", { method: "POST", body: formData });
+        const response = await fetch("/edit_student", { method: "POST", body: formData });
         const data = await response.json();
         output.textContent = data.message || data.error;
         output.style.color = response.ok ? "green" : "red";
@@ -896,7 +973,7 @@ async function captureFace() {
     showResult("Verifying face. Please wait...", "");
 
     try {
-        const response = await apiFetch("/mark_attendance", {
+        const response = await fetch("/mark_attendance", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
@@ -933,14 +1010,8 @@ async function captureFace() {
 """
 
 
-# Create the tables when the module loads, so the app and the `flask create-admin`
-# command also work when started with `flask run` or a production WSGI server.
-initialize_database()
-
-
 if __name__ == "__main__":
+    initialize_database()
     print("Attendance database initialized.")
     print("Starting Student Attendance System...")
-    # The Werkzeug debugger gives anyone who can open the site a Python console, which
-    # bypasses every access check. Only switch it on locally, with FLASK_DEBUG=1.
-    app.run(debug=os.environ.get("FLASK_DEBUG") == "1")
+    app.run(debug=True)

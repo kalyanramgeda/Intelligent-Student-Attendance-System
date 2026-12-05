@@ -204,4 +204,4 @@ Student photographs and facial embeddings are biometric data. They should be han
 
 ## Project Objective
 
-The objective is to develop a simple, efficient and automated student attendance management system using face recognition, reducing manual work and improving attendance record management.
+The objective is to develop a simple, efficient and automated student attendance management system using face recognition, reducing manual work and improving attendance record managements.
