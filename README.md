@@ -17,6 +17,7 @@ This project uses face recognition to identify registered students and automatic
 - **Attendance Records:** Store and display attendance details from the SQL database.
 - **Excel Export:** Download attendance records as an Excel spreadsheet.
 - **Unknown Face Rejection:** Reject faces that do not match registered students.
+- **Secure Sign-in and Role-Based Access:** Administrator, teacher, attendance-kiosk and student accounts, each limited to what its role needs, with an audit log of security events.
 
 ## Technologies Used
 
@@ -26,6 +27,7 @@ This project uses face recognition to identify registered students and automatic
 | Flask | Web application and backend |
 | DeepFace | Face recognition and feature extraction |
 | FaceNet512 | Face recognition model |
+| ONNX Runtime | Runs the face recognition model |
 | OpenCV | Image processing and webcam capture |
 | NumPy | Numerical operations and face comparison |
 | SQLite | Student and attendance database |
@@ -51,6 +53,13 @@ Intelligent_Student_Attendance/
 ├── requirements.txt
 ├── README.md
 │
+├── auth/                  # sign-in, sessions, roles and permissions
+├── templates/             # sign-in, account, admin and student pages
+├── static/css/auth.css
+├── tests/                 # automated authentication and access-control tests
+├── docs/
+│   └── authentication-and-access-control.md
+│
 ├── database/
 │   └── attendance.db
 │
@@ -60,7 +69,7 @@ Intelligent_Student_Attendance/
 └── venv/
 ```
 
-*Note: The database, uploaded photographs and virtual environment are generated or maintained locally and should not be committed to GitHub.*
+*Note: The database, uploaded photographs, virtual environment and `instance/` folder (which holds the generated secret key) are generated or maintained locally and must not be committed to GitHub.*
 
 ## Installation and Setup
 
@@ -94,17 +103,33 @@ py -3.11 -m venv venv
 python -m pip install -r requirements.txt
 ```
 
-### 6. Start the Application
+The face recognition model runs on ONNX Runtime, so TensorFlow is not needed. The first time the app processes a face photo, DeepFace downloads the Facenet512 model (about 94 MB) into a `.deepface` folder in your home directory, so that first run needs an internet connection. To keep the model somewhere else, set the `DEEPFACE_HOME` environment variable.
+
+If this virtual environment already has packages from an earlier setup, such as `opencv-python` or TensorFlow, delete the `venv` folder and repeat steps 3 to 5. Two OpenCV packages in one environment break `cv2`.
+
+### 6. Create the First Administrator Account
+
+There are no default accounts. Create an administrator and choose a password (at least 12 characters):
+
+```bash
+flask --app app create-admin your-name
+```
+
+If an administrator password is ever lost, `flask --app app reset-password your-name` sets a new one.
+
+### 7. Start the Application
 
 ```bash
 python app.py
 ```
 
-### 7. Open in Your Browser
+### 8. Open in Your Browser
 
 ```text
 http://127.0.0.1:5000
 ```
+
+Sign in with the administrator account, then create accounts for teachers, attendance kiosks and students on the **Users** page.
 
 ## Database
 
@@ -126,6 +151,35 @@ The project uses SQLite to maintain two main tables:
 
 A student can have only one attendance record per day.
 
+**Users, Sessions and Audit Log** (authentication and access control)
+- `users`: username, scrypt password hash, role, linked student ID (student accounts), active flag
+- `auth_sessions`: server-side sign-in sessions (only a hash of each session token is stored)
+- `audit_log`: sign-ins, refused requests, account changes, face enrolment and exports
+
+## Authentication and Access Control
+
+Every page requires signing in, and each account has one role:
+
+| Role | Can do |
+|---|---|
+| Administrator | Everything: register students and their face photos, take attendance, view and export records, manage accounts, read the audit log |
+| Teacher | Take attendance, view the student list and all attendance, export to Excel |
+| Attendance kiosk | Take attendance only (for a shared classroom computer) |
+| Student | View their own attendance only |
+
+Passwords are stored as salted scrypt hashes, sessions expire after 30 minutes of inactivity, repeated wrong passwords lock the account temporarily, and all forms are protected against cross-site request forgery. See [docs/authentication-and-access-control.md](docs/authentication-and-access-control.md) for the design, configuration and how to protect new routes.
+
+For deployment, set a `SECRET_KEY` environment variable, serve the site over HTTPS and set `SESSION_COOKIE_SECURE=1`. For development auto-reload, set `FLASK_DEBUG=1` on your own machine only.
+
+## Running the Tests
+
+```bash
+python -m pip install pytest
+python -m pytest tests
+```
+
+The tests replace the face recognition model with a stub, so they need no camera and no model download. Password hashing is deliberately slow, so the tests take from about a minute to a few minutes, depending on the computer and the Python build.
+
 ## Team Contributions
 
 This project is developed by a team of six members from different specializations:
@@ -139,7 +193,7 @@ All team members collaborate on integration, testing and documentation.
 ## Limitations and Future Enhancements.
 
 - Implement liveness detection to help prevent photo-based spoofing.
-- Develop separate administrator and student login dashboards.
+- Add multi-factor authentication for administrator accounts.
 - Add attendance percentage calculations and detailed reports.
 - Explore cloud deployment and centralized database storage.
 - Improve recognition performance under different lighting conditions.

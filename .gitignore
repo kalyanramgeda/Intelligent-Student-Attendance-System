@@ -6,3 +6,5 @@ __pycache__/
 database/*.db
 uploads/*
 .DS_Store
+instance/
+.pytest_cache/

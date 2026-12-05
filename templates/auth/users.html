@@ -1,0 +1,145 @@
+{% extends "auth/base.html" %}
+{% block title %}User accounts{% endblock %}
+{% block content %}
+
+{% if issued %}
+<section class="card issued" role="status">
+    <h2>{{ 'Account created' if issued.action == 'created' else 'Password reset' }}</h2>
+    <p>Temporary password for <strong>{{ issued.username }}</strong>:</p>
+    <p class="temp-password"><code>{{ issued.password }}</code></p>
+    <p class="muted small">
+        Give it to the user in person or through a private channel. It is shown only once and
+        the user must replace it the first time they sign in.
+    </p>
+</section>
+{% endif %}
+
+{% if errors %}
+<div class="alert alert-error" role="alert">
+    <ul>{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<section class="card">
+    <h2>Create an account</h2>
+    <form method="post" action="{{ url_for('auth_admin.create_user') }}" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div>
+            <label for="new-username">Username</label>
+            <input id="new-username" name="username" value="{{ form.get('username', '') }}" maxlength="32"
+                   autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div>
+            <label for="new-role">Role</label>
+            <select id="new-role" name="role" required>
+                {% for role, label in roles.items() %}
+                <option value="{{ role }}" {% if form.get('role', 'teacher') == role %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label for="new-student">Linked student <span class="muted">(student accounts only)</span></label>
+            <select id="new-student" name="student_id">
+                <option value="">None</option>
+                {% for student in students %}
+                <option value="{{ student.student_id }}" {% if form.get('student_id') == student.student_id %}selected{% endif %}>{{ student.student_id }} · {{ student.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="form-actions">
+            <button type="submit">Create account</button>
+        </div>
+    </form>
+    <p class="muted small">A random temporary password is generated for every new account.</p>
+</section>
+
+<section class="card">
+    <h2>Accounts</h2>
+    <div class="table-wrap">
+        <table>
+            <thead>
+            <tr>
+                <th>Username</th>
+                <th>Role</th>
+                <th>Student</th>
+                <th>Status</th>
+                <th>Last sign-in (UTC)</th>
+                <th>Actions</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for user in users %}
+            <tr>
+                <td>{{ user.username }}{% if user.id == current_user.id %} <span class="badge">you</span>{% endif %}</td>
+                <td>{{ roles.get(user.role, user.role) }}</td>
+                <td>{% if user.student_id %}{{ user.student_id }}{% if user.student_name %} · {{ user.student_name }}{% endif %}{% else %}<span class="muted">None</span>{% endif %}</td>
+                <td>
+                    {% if user.is_active %}<span class="badge badge-ok">Active</span>{% else %}<span class="badge badge-muted">Disabled</span>{% endif %}
+                    {% if user.username in locked %}<span class="badge badge-warn">Locked</span>{% endif %}
+                    {% if user.must_change_password %}<span class="badge">Temporary password</span>{% endif %}
+                </td>
+                <td class="nowrap">{{ user.last_login_at|replace('T', ' ')|replace('+00:00', '') if user.last_login_at else 'Never' }}</td>
+                <td class="actions">
+                    {% if user.id == current_user.id %}
+                    <span class="muted small">Your own account</span>
+                    {% else %}
+                        {% if user.role in staff_roles %}
+                        <form method="post" action="{{ url_for('auth_admin.change_role', user_id=user.id) }}" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <select name="role" aria-label="New role for {{ user.username }}">
+                                {% for role in staff_roles %}
+                                <option value="{{ role }}" {% if role == user.role %}selected{% endif %}>{{ roles[role] }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="btn-small">Change role</button>
+                        </form>
+                        {% endif %}
+                        <form method="post" action="{{ url_for('auth_admin.reset_password', user_id=user.id) }}" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn-small">Reset password</button>
+                        </form>
+                        <form method="post" action="{{ url_for('auth_admin.set_status', user_id=user.id) }}" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="active" value="{{ '0' if user.is_active else '1' }}">
+                            <button type="submit" class="btn-small {{ 'btn-danger' if user.is_active else '' }}">{{ 'Disable' if user.is_active else 'Enable' }}</button>
+                        </form>
+                    {% endif %}
+                    {% if user.username in locked %}
+                    <form method="post" action="{{ url_for('auth_admin.unlock', user_id=user.id) }}" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn-small">Unlock</button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="card">
+    <h2>What each role can do</h2>
+    <p class="muted small">Generated from <code>ROLE_PERMISSIONS</code> in <code>auth/access.py</code>, the same table the server enforces.</p>
+    <div class="table-wrap">
+        <table class="matrix">
+            <thead>
+            <tr>
+                <th>Permission</th>
+                {% for role, label in roles.items() %}<th class="center">{{ label }}</th>{% endfor %}
+            </tr>
+            </thead>
+            <tbody>
+            {% for permission, description in permissions.items() %}
+            <tr>
+                <td>{{ description }} <span class="muted small">({{ permission }})</span></td>
+                {% for role in roles %}
+                <td class="center">{% if permission in role_permissions[role] %}<span class="yes" title="allowed">&#10003;</span>{% else %}<span class="no" title="not allowed">&middot;</span>{% endif %}</td>
+                {% endfor %}
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

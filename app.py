@@ -9,21 +9,36 @@ from io import BytesIO
 
 import cv2
 import numpy as np
-from flask import Flask, request, jsonify, render_template_string, send_file
+from flask import (
+    Flask, request, jsonify, redirect, render_template, render_template_string,
+    send_file, url_for,
+)
 from deepface import DeepFace
 from werkzeug.utils import secure_filename
+
+from auth import (
+    audit, create_tables as create_auth_tables, get_current_user, has_permission,
+    init_auth, login_required, permission_required,
+)
 
 app = Flask(__name__)
 
 os.makedirs("database", exist_ok=True)
 os.makedirs("uploads", exist_ok=True)
 
-DB = "database/attendance.db"
+DB = os.environ.get("DATABASE_PATH", "database/attendance.db")
 THRESHOLD = 0.30
+
+app.config["DATABASE"] = DB
+
+# Sign-in, server-side sessions, CSRF protection and role-based access control (auth/).
+# Every route must say who may use it (@login_required / @permission_required);
+# a route without a rule is refused for everyone.
+init_auth(app)
 
 
 def connect_db():
-    conn = sqlite3.connect(DB)
+    conn = sqlite3.connect(app.config["DATABASE"])
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -52,6 +67,8 @@ def initialize_database():
             FOREIGN KEY(student_id) REFERENCES students(student_id)
         )
     """)
+
+    create_auth_tables(conn)  # users, auth_sessions, audit_log
 
     conn.commit()
     conn.close()
@@ -82,20 +99,30 @@ def cosine_distance(first, second):
 
 
 @app.route("/")
+@login_required
 def home():
+    # Students have their own page that shows only their own attendance.
+    if has_permission("attendance.view_own") and not has_permission("attendance.view_all"):
+        return redirect(url_for("my_attendance"))
+
     conn = connect_db()
 
-    students = conn.execute(
-        "SELECT student_id, name FROM students ORDER BY name"
-    ).fetchall()
+    # Only load the data this user's role may see (the template also hides the sections).
+    students = []
+    if has_permission("students.view"):
+        students = conn.execute(
+            "SELECT student_id, name FROM students ORDER BY name"
+        ).fetchall()
 
-    records = conn.execute("""
-        SELECT a.student_id, s.name,
-               a.attendance_date, a.attendance_time, a.status
-        FROM attendance a
-        JOIN students s ON a.student_id = s.student_id
-        ORDER BY a.id DESC
-    """).fetchall()
+    records = []
+    if has_permission("attendance.view_all"):
+        records = conn.execute("""
+            SELECT a.student_id, s.name,
+                   a.attendance_date, a.attendance_time, a.status
+            FROM attendance a
+            JOIN students s ON a.student_id = s.student_id
+            ORDER BY a.id DESC
+        """).fetchall()
 
     conn.close()
 
@@ -107,6 +134,7 @@ def home():
 
 
 @app.route("/register", methods=["POST"])
+@permission_required("students.manage")
 def register():
     student_id = request.form.get("student_id", "").strip()
     name = request.form.get("name", "").strip()
@@ -154,9 +182,6 @@ def register():
         ))
 
         conn.commit()
-        return jsonify({
-            "message": f"{name} registered successfully!"
-        })
 
     except Exception as e:
         if os.path.exists(path):
@@ -167,8 +192,14 @@ def register():
     finally:
         conn.close()
 
+    audit("student_registered", target=student_id, detail=f"name: {name}")
+    return jsonify({
+        "message": f"{name} registered successfully!"
+    })
+
 
 @app.route("/edit_student", methods=["POST"])
+@permission_required("students.manage")
 def edit_student():
     student_id = request.form.get("student_id", "").strip()
     name = request.form.get("name", "").strip()
@@ -220,8 +251,6 @@ def edit_student():
             except OSError:
                 pass
 
-        return jsonify({"message": f"Student {name} updated successfully."})
-
     except Exception as e:
         conn.rollback()
         if new_photo_path and os.path.exists(new_photo_path):
@@ -230,8 +259,14 @@ def edit_student():
     finally:
         conn.close()
 
+    # A new face photo changes whose face is accepted for this student, so log it.
+    change = "face photo replaced, name: " if new_photo_path else "name: "
+    audit("student_updated", target=student_id, detail=change + name)
+    return jsonify({"message": f"Student {name} updated successfully."})
+
 
 @app.route("/mark_attendance", methods=["POST"])
+@permission_required("attendance.mark")
 def mark_attendance():
     data = request.get_json(silent=True) or {}
     image_data = data.get("image", "")
@@ -323,10 +358,13 @@ def mark_attendance():
     if "error" in result:
         return jsonify(result), 409
 
+    audit("attendance_marked", target=result["student_id"],
+          detail=f"face distance {result['distance']}")
     return jsonify(result)
 
 
 @app.route("/export_attendance")
+@permission_required("attendance.export")
 def export_attendance():
     conn = connect_db()
     records = conn.execute("""
@@ -380,6 +418,7 @@ def export_attendance():
 
         filename = "attendance_report_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".xlsx"
 
+        audit("attendance_exported", detail=f"{len(records)} records")
         return send_file(
             output,
             as_attachment=True,
@@ -395,20 +434,54 @@ def export_attendance():
 
 
 @app.route("/records")
+@permission_required("attendance.view_all", "attendance.view_own")
 def records():
-    conn = connect_db()
-
-    data = conn.execute("""
+    query = """
         SELECT a.id, a.student_id, s.name,
                a.attendance_date, a.attendance_time, a.status
         FROM attendance a
         JOIN students s ON a.student_id = s.student_id
-        ORDER BY a.id DESC
-    """).fetchall()
+    """
+    conn = connect_db()
+
+    if has_permission("attendance.view_all"):
+        data = conn.execute(query + " ORDER BY a.id DESC").fetchall()
+    else:
+        # Students get only their own rows. The student ID comes from their account,
+        # never from the request, so it cannot be swapped for someone else's.
+        data = conn.execute(
+            query + " WHERE a.student_id = ? ORDER BY a.id DESC",
+            (get_current_user().student_id,)
+        ).fetchall()
 
     conn.close()
 
     return jsonify([dict(row) for row in data])
+
+
+@app.route("/my-attendance")
+@permission_required("attendance.view_own")
+def my_attendance():
+    student_id = get_current_user().student_id
+    conn = connect_db()
+
+    student = conn.execute(
+        "SELECT student_id, name FROM students WHERE student_id = ?", (student_id,)
+    ).fetchone()
+
+    attendance = conn.execute("""
+        SELECT attendance_date, attendance_time, status
+        FROM attendance
+        WHERE student_id = ?
+        ORDER BY id DESC
+    """, (student_id,)).fetchall()
+
+    conn.close()
+
+    present = sum(1 for record in attendance if record["status"] == "Present")
+    return render_template(
+        "my_attendance.html", student=student, records=attendance, present=present
+    )
 
 
 PAGE = """
@@ -417,6 +490,8 @@ PAGE = """
 <head>
     <title>Face Recognition Attendance</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}">
 
     <style>
         * { box-sizing: border-box; }
@@ -538,10 +613,15 @@ PAGE = """
     <p>Intelligent Face Recognition-Based Attendance</p>
 </header>
 
+{% include "auth/_nav.html" %}
+
 <div class="container">
+
+    {% include "auth/_flashes.html" %}
 
     <div class="grid">
 
+        {% if has_permission('students.manage') %}
         <div class="card">
             <h2>Register Student</h2>
 
@@ -561,7 +641,9 @@ PAGE = """
 
             <div id="registerResult"></div>
         </div>
+        {% endif %}
 
+        {% if has_permission('attendance.mark') %}
         <div class="card">
             <h2>Mark Attendance</h2>
 
@@ -575,9 +657,11 @@ PAGE = """
 
             <div id="result">Waiting for face capture...</div>
         </div>
+        {% endif %}
 
     </div>
 
+    {% if has_permission('students.view') %}
     <div class="card">
         <h2>Registered Students</h2>
 
@@ -586,14 +670,16 @@ PAGE = """
                 <tr>
                     <th>Student ID</th>
                     <th>Name</th>
-                    <th>Action</th>
+                    {% if has_permission('students.manage') %}<th>Action</th>{% endif %}
                 </tr>
 
                 {% for student in students %}
                 <tr>
                     <td>{{ student.student_id }}</td>
                     <td>{{ student.name }}</td>
+                    {% if has_permission('students.manage') %}
                     <td><button type="button" class="edit-student-button" data-student-id="{{ student.student_id }}" data-student-name="{{ student.name }}">Edit</button></td>
+                    {% endif %}
                 </tr>
                 {% else %}
                 <tr><td colspan="3">No students registered.</td></tr>
@@ -601,7 +687,9 @@ PAGE = """
             </table>
         </div>
     </div>
+    {% endif %}
 
+    {% if has_permission('students.manage') %}
     <div id="editModal" class="card" style="display:none; border:2px solid #2563eb;">
         <h2>Edit Student Details</h2>
         <form id="editStudentForm">
@@ -618,13 +706,17 @@ PAGE = """
         </form>
         <div id="editStudentResult"></div>
     </div>
+    {% endif %}
 
+    {% if has_permission('attendance.view_all') %}
     <div class="card">
         <h2>Attendance Records (SQL Database)</h2>
 
+        {% if has_permission('attendance.export') %}
         <a href="/export_attendance" style="text-decoration:none;">
             <button type="button">Export Attendance to Excel</button>
         </a>
+        {% endif %}
 
         <div class="table-wrap">
             <table>
@@ -650,11 +742,31 @@ PAGE = """
             </table>
         </div>
     </div>
+    {% endif %}
 
 </div>
 
 <script>
 let stream = null;
+
+// Requests that change data must carry this token; the server rejects them without it
+// (protection against cross-site request forgery).
+const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').content;
+
+async function apiFetch(url, options = {}) {
+    const headers = new Headers(options.headers || {});
+    headers.set("X-CSRFToken", CSRF_TOKEN);
+
+    const response = await fetch(url, { ...options, headers: headers, credentials: "same-origin" });
+
+    if (response.status === 401) {
+        // Session expired or signed out in another tab: go back to the sign-in page.
+        window.location.href = "{{ url_for('auth.login') }}?next=" + encodeURIComponent(window.location.pathname);
+        throw new Error("Your session has expired. Please sign in again.");
+    }
+
+    return response;
+}
 
 async function startCamera() {
     try {
@@ -688,7 +800,10 @@ function showResult(message, type) {
     box.textContent = message;
 }
 
-document.getElementById("registerForm").onsubmit = async function(e) {
+// Forms only exist on the page when the user's role allows them.
+const registerForm = document.getElementById("registerForm");
+
+if (registerForm) registerForm.onsubmit = async function(e) {
     e.preventDefault();
 
     const formData = new FormData(this);
@@ -697,7 +812,7 @@ document.getElementById("registerForm").onsubmit = async function(e) {
     output.textContent = "Registering student and processing face...";
 
     try {
-        const response = await fetch("/register", {
+        const response = await apiFetch("/register", {
             method: "POST",
             body: formData
         });
@@ -740,14 +855,16 @@ function closeEditStudent() {
     document.getElementById("editModal").style.display = "none";
 }
 
-document.getElementById("editStudentForm").onsubmit = async function(e) {
+const editStudentForm = document.getElementById("editStudentForm");
+
+if (editStudentForm) editStudentForm.onsubmit = async function(e) {
     e.preventDefault();
     const output = document.getElementById("editStudentResult");
     output.textContent = "Saving changes...";
     const formData = new FormData(this);
 
     try {
-        const response = await fetch("/edit_student", { method: "POST", body: formData });
+        const response = await apiFetch("/edit_student", { method: "POST", body: formData });
         const data = await response.json();
         output.textContent = data.message || data.error;
         output.style.color = response.ok ? "green" : "red";
@@ -779,7 +896,7 @@ async function captureFace() {
     showResult("Verifying face. Please wait...", "");
 
     try {
-        const response = await fetch("/mark_attendance", {
+        const response = await apiFetch("/mark_attendance", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
@@ -816,8 +933,14 @@ async function captureFace() {
 """
 
 
+# Create the tables when the module loads, so the app and the `flask create-admin`
+# command also work when started with `flask run` or a production WSGI server.
+initialize_database()
+
+
 if __name__ == "__main__":
-    initialize_database()
     print("Attendance database initialized.")
     print("Starting Student Attendance System...")
-    app.run(debug=True)
+    # The Werkzeug debugger gives anyone who can open the site a Python console, which
+    # bypasses every access check. Only switch it on locally, with FLASK_DEBUG=1.
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1")

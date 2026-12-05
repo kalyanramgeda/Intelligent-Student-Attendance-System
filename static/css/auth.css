@@ -1,0 +1,277 @@
+/* Styles for the sign-in, account and admin pages (body.auth-page) and for the account
+   bar and messages that also appear on the main dashboard. Colours follow the dashboard. */
+
+/* ---------- Account bar (every page) ---------- */
+.auth-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 24px;
+    padding: 10px 22px;
+    background: #1e3a8a;
+    color: #dbeafe;
+    font-family: Arial, sans-serif;
+    font-size: 14px;
+}
+
+.auth-nav__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+}
+
+.auth-nav a {
+    color: #ffffff;
+    text-decoration: none;
+}
+
+.auth-nav a:hover,
+.auth-nav a:focus-visible {
+    text-decoration: underline;
+}
+
+.auth-nav__user {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+.auth-nav__user strong { color: #ffffff; }
+
+.auth-nav form { margin: 0; }
+
+/* "nav." makes these win over the page-wide .auth-page button style. */
+nav.auth-nav button {
+    margin: 0;
+    padding: 6px 12px;
+    font-size: 13px;
+    color: #ffffff;
+    background: transparent;
+    border: 1px solid #93c5fd;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+nav.auth-nav button:hover,
+nav.auth-nav button:focus-visible {
+    background: #1d4ed8;
+}
+
+/* ---------- Messages (every page) ---------- */
+.alert {
+    padding: 12px 16px;
+    margin: 0 0 18px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    font-family: Arial, sans-serif;
+}
+
+.alert ul {
+    margin: 0;
+    padding-left: 20px;
+}
+
+.alert-success { background: #dcfce7; border-color: #bbf7d0; color: #166534; }
+.alert-error { background: #fee2e2; border-color: #fecaca; color: #991b1b; }
+.alert-info { background: #e0f2fe; border-color: #bae6fd; color: #075985; }
+
+/* ---------- Layout of the auth pages ---------- */
+.auth-page {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    background: #f1f5f9;
+    color: #1e293b;
+}
+
+.auth-page * { box-sizing: border-box; }
+
+.auth-page .site-header {
+    background: #172554;
+    color: #ffffff;
+    padding: 22px;
+    text-align: center;
+}
+
+.auth-page .site-header p { color: #cbd5e1; }
+
+.auth-container {
+    max-width: 1100px;
+    margin: 30px auto;
+    padding: 15px;
+}
+
+/* Sign-in, password and error pages: one narrow card, with messages lined up above it. */
+.auth-container.narrow { max-width: 470px; }
+
+.auth-page .card {
+    background: #ffffff;
+    padding: 22px;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px #00000010;
+    margin-bottom: 22px;
+}
+
+.auth-page h2 { margin-top: 0; }
+
+
+.auth-page label {
+    display: block;
+    font-size: 14px;
+    font-weight: bold;
+}
+
+.auth-page input:not([type="hidden"]),
+.auth-page select {
+    width: 100%;
+    padding: 12px;
+    margin: 8px 0 16px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    background: #ffffff;
+    font: inherit;
+}
+
+.auth-page input:focus,
+.auth-page select:focus {
+    outline: 2px solid #93c5fd;
+    border-color: #2563eb;
+}
+
+.auth-page button {
+    padding: 12px 17px;
+    background: #2563eb;
+    color: #ffffff;
+    border: none;
+    border-radius: 7px;
+    cursor: pointer;
+    font: inherit;
+}
+
+.auth-page button:hover { background: #1d4ed8; }
+
+.auth-page .btn-block {
+    width: 100%;
+    margin-top: 4px;
+}
+
+.auth-page .btn-small {
+    padding: 7px 11px;
+    font-size: 13px;
+}
+
+.auth-page .btn-danger { background: #b91c1c; }
+.auth-page .btn-danger:hover { background: #991b1b; }
+
+.muted { color: #64748b; }
+.small { font-size: 13px; }
+.nowrap { white-space: nowrap; }
+
+code { font-family: Consolas, Menlo, monospace; }
+
+/* ---------- Tables ---------- */
+.auth-page .table-wrap { overflow-x: auto; }
+
+.auth-page table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.auth-page th,
+.auth-page td {
+    padding: 10px 12px;
+    text-align: left;
+    vertical-align: middle;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.auth-page th {
+    background: #eff6ff;
+    font-size: 14px;
+}
+
+.auth-page th.center,
+.auth-page td.center {
+    text-align: center;
+}
+
+.present {
+    color: #15803d;
+    font-weight: bold;
+}
+
+/* ---------- Forms inside tables and toolbars ---------- */
+.form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 0 18px;
+    align-items: end;
+}
+
+.form-actions { padding-bottom: 16px; }
+
+.inline-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 3px 6px 3px 0;
+}
+
+.auth-page .inline-form select {
+    width: auto;
+    margin: 0;
+    padding: 6px 8px;
+}
+
+.inline-form label { margin: 0; }
+
+.actions { min-width: 280px; }
+
+/* ---------- Badges ---------- */
+.badge {
+    display: inline-block;
+    padding: 2px 8px;
+    margin: 1px 2px 1px 0;
+    border-radius: 999px;
+    background: #e2e8f0;
+    color: #334155;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.badge-ok { background: #dcfce7; color: #166534; }
+.badge-warn { background: #fef3c7; color: #92400e; }
+.badge-muted { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; }
+
+/* ---------- Temporary password box ---------- */
+.auth-page .issued { border: 2px solid #16a34a; }
+
+.temp-password code {
+    display: inline-block;
+    padding: 10px 16px;
+    font-size: 22px;
+    letter-spacing: 1px;
+    background: #f0fdf4;
+    border: 1px dashed #16a34a;
+    border-radius: 8px;
+    user-select: all;
+}
+
+/* ---------- Permission matrix and statistics ---------- */
+.matrix .yes { color: #15803d; font-size: 16px; font-weight: bold; }
+.matrix .no { color: #94a3b8; }
+
+.stat { margin: 14px 0; }
+
+.stat-number {
+    margin-right: 6px;
+    font-size: 32px;
+    font-weight: bold;
+    color: #1e3a8a;
+}
+
+@media (max-width: 500px) {
+    .auth-container { padding: 10px; }
+    .auth-nav { padding: 10px 14px; }
+}

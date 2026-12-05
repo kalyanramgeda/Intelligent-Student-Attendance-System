@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{% endblock %} · Student Attendance System</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}">
+</head>
+<body class="auth-page">
+
+<header class="site-header">
+    <h1>Student Attendance Management System</h1>
+    <p>Intelligent Face Recognition-Based Attendance</p>
+</header>
+
+{% include "auth/_nav.html" %}
+
+<main class="auth-container {% block container_class %}{% endblock %}">
+    {% include "auth/_flashes.html" %}
+    {% block content %}{% endblock %}
+</main>
+
+</body>
+</html>

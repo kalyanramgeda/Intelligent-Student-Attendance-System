@@ -1,0 +1,14 @@
+{% extends "auth/base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block container_class %}narrow{% endblock %}
+{% block content %}
+<section class="card">
+    <h2>{{ title }}</h2>
+    <p>{{ message }}</p>
+    {% if current_user %}
+    <p><a href="{{ url_for('home') }}">Back to the home page</a></p>
+    {% else %}
+    <p><a href="{{ url_for('auth.login') }}">Go to the sign-in page</a></p>
+    {% endif %}
+</section>
+{% endblock %}
