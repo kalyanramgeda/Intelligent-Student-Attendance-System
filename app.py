@@ -619,6 +619,30 @@ PAGE = """
             border-radius: 7px;
         }
 
+        /* Radio buttons and checkboxes keep their normal size next to their text,
+           instead of stretching across the card like the text boxes above. */
+        input[type="radio"],
+        input[type="checkbox"] {
+            width: auto;
+            padding: 0;
+            margin: 0 8px 0 0;
+            border: none;
+            accent-color: #2563eb;
+        }
+
+        .radio-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px 28px;
+            margin: 9px 0 16px;
+        }
+
+        .radio-group label {
+            display: inline-flex;
+            align-items: center;
+            cursor: pointer;
+        }
+
         button {
             padding: 12px 17px;
             background: #2563eb;
@@ -710,7 +734,7 @@ PAGE = """
                 <input name="name" placeholder="Enter student name" required>
 
                 <label>Choose Photo Method</label>
-                <div>
+                <div class="radio-group">
                     <label><input type="radio" name="photo_method" value="file" checked onchange="setPhotoMethod()"> Upload from File</label>
                     <label><input type="radio" name="photo_method" value="live" onchange="setPhotoMethod()"> Capture Live Photo</label>
                 </div>
